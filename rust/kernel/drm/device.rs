@@ -16,7 +16,13 @@ use crate::{
     },
     error::from_err_ptr,
     prelude::*,
-    sync::{*, aref::{ARef, AlwaysRefCounted}},
+    sync::{
+        aref::{
+            ARef,
+            AlwaysRefCounted, //
+        },
+        SpinLockIrq,
+    },
     types::{
         NotThreadSafe,
         Opaque, //
