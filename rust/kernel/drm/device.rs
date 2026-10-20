@@ -157,6 +157,10 @@ impl<T: drm::Driver> UnregisteredDevice<T> {
             features |= drm::driver::FEAT_RENDER;
         }
 
+        if Device::<T>::has_kms() {
+            features |= drm::driver::FEAT_MODESET | drm::driver::FEAT_ATOMIC;
+        }
+
         features
     }
 

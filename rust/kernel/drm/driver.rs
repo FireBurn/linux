@@ -7,7 +7,7 @@
 use crate::{
     bindings,
     device,
-    drm,
+    drm::{self, kms::private::KmsImpl as KmsImplPrivate},
     error::to_result,
     prelude::*,
     sync::aref::ARef, //
@@ -206,6 +206,14 @@ impl<'a, T: Driver> Registration<'a, T> {
             _pin: PhantomPinned,
 
             _: {
+                let mode_config_info = if drm::Device::<T>::has_kms() {
+                    // SAFETY: `drm` is still an unregistered device and KMS setup only happens
+                    // here.
+                    Some(unsafe { T::Kms::setup_kms(&drm)? })
+                } else {
+                    None
+                };
+
                 // Store the registration data pointer in the device before registration, so
                 // that it is visible once ioctls can be called.
                 let ptr: NonNull<T::RegistrationData<'static>> =
@@ -221,6 +229,20 @@ impl<'a, T: Driver> Registration<'a, T> {
                     // concurrent access to `registration_data` is possible at this point.
                     unsafe { *drm.registration_data.get() = NonNull::dangling() };
                 })?;
+
+                #[cfg(CONFIG_DRM_CLIENT)]
+                if let Some(ref info) = mode_config_info {
+                    if let Some(fourcc) = info.preferred_fourcc {
+                        // SAFETY: The DRM device was successfully registered above.
+                        unsafe { bindings::drm_client_setup_with_fourcc(drm.as_raw(), fourcc) }
+                    } else {
+                        // SAFETY: The DRM device was successfully registered above.
+                        unsafe { bindings::drm_client_setup(drm.as_raw(), core::ptr::null()) }
+                    }
+                }
+
+                #[cfg(not(CONFIG_DRM_CLIENT))]
+                let _ = mode_config_info;
             },
         })
     }
@@ -250,6 +272,13 @@ impl<T: Driver> PinnedDrop for Registration<'_, T> {
         // SAFETY: Safe by the invariant of `ARef<drm::Device<T>>`. The existence of this
         // `Registration` also guarantees that this `drm::Device` is actually registered.
         unsafe { bindings::drm_dev_unplug(self.drm.as_raw()) };
+
+        if drm::Device::<T>::has_kms() {
+            // SAFETY: KMS was initialized before registration and the device has just been
+            // unplugged, matching the teardown order used by removable DRM drivers.
+            unsafe { bindings::drm_atomic_helper_shutdown(self.drm.as_raw()) }
+        }
+
         // After drm_dev_unplug(), the SRCU barrier guarantees that all RegistrationGuard critical
         // sections have completed, so no one holds a reference to reg_data anymore.
         // reg_data is dropped here automatically.

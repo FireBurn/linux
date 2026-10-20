@@ -302,7 +302,7 @@ impl<T: KmsDriver> private::KmsImpl for T {
     });
 
     unsafe fn setup_kms(drm: &Device<Self::Driver>) -> Result<ModeConfigInfo> {
-        let mode_config_info = T::mode_config_info(drm.as_ref(), drm)?;
+        let mode_config_info = T::mode_config_info(drm.as_ref().as_ref(), drm)?;
 
         // SAFETY: `MODE_CONFIG_OPS` is always Some() in this implementation
         let ops = unsafe { T::MODE_CONFIG_OPS.as_ref().unwrap_unchecked() };
