@@ -9,6 +9,7 @@ use super::{
     StaticModeObject, UnregisteredKmsDevice,
 };
 use crate::{
+    container_of,
     alloc::KBox,
     bindings,
     drm::{device::Device, fourcc::*},
@@ -699,7 +700,6 @@ pub(crate) mod private {
     }
 }
 
-pub(crate) use private::AsRawPlaneState as AsRawPlaneStatePrivate;
 
 /// A trait implemented for any type which can be constructed directly from a
 /// [`struct drm_plane_state`] pointer.
@@ -1036,8 +1036,14 @@ pub trait DriverPlaneState: Sized {
     /// The type for this driver's drm_plane implementation
     type Plane: DriverPlane;
 
-    fn new(connector: &Plane<Self::Plane>) -> impl Init<Self, Error>;
+    /// Creates the driver-private part of the initial state of ``plane``.
+    ///
+    /// This is called when KMS sets up the object's first atomic state, so it may fail.
+    fn new(plane: &Plane<Self::Plane>) -> impl Init<Self, Error>;
 
+    /// Creates the driver-private part of a state duplicated from `old_state`.
+    ///
+    /// Anything the driver wants to carry from one state to the next has to be copied here.
     fn duplicate(old_state: &PlaneState<Self>) -> impl Init<Self, Error>;
 }
 

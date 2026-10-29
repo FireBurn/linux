@@ -9,6 +9,7 @@ use super::{
     Sealed, StaticModeObject, UnregisteredKmsDevice,
 };
 use crate::{
+    container_of,
     alloc::KBox,
     bindings,
     drm::device::Device,
@@ -728,14 +729,20 @@ impl<T: DriverCrtcState> Sealed for CrtcState<T> {}
 ///
 /// [`struct drm_crtc`]: srctree/include/drm_crtc.h
 /// [`struct drm_crtc_state`]: srctree/include/drm_crtc.h
-pub trait DriverCrtcState: Clone + Default + Unpin {
+pub trait DriverCrtcState: Sized + Unpin {
     /// The parent CRTC driver for this CRTC state
     type Crtc: DriverCrtc<State = Self>
     where
         Self: Sized;
 
-    fn new(connector: &Crtc<Self::Crtc>) -> impl Init<Self, Error>;
+    /// Creates the driver-private part of the initial state of ``crtc``.
+    ///
+    /// This is called when KMS sets up the object's first atomic state, so it may fail.
+    fn new(crtc: &Crtc<Self::Crtc>) -> impl Init<Self, Error>;
 
+    /// Creates the driver-private part of a state duplicated from `old_state`.
+    ///
+    /// Anything the driver wants to carry from one state to the next has to be copied here.
     fn duplicate(old_state: &CrtcState<Self>) -> impl Init<Self, Error>;
 }
 
@@ -1181,8 +1188,7 @@ unsafe extern "C" fn atomic_duplicate_state_callback<T: DriverCrtcState>(
         return null_mut();
     }
 
-    // SAFETY: `drm_crtc_state` is always stored within a `Opaque` container.
-    let state = unsafe { Opaque::cast_from(state) };
+    let state = Opaque::cast_from(state);
 
     // SAFETY:
     // - We just verified that `state` is non-null and safe to access

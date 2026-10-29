@@ -9,6 +9,7 @@ use super::{
     ModeObjectVtable, Sealed,
 };
 use crate::{
+    container_of,
     alloc::KBox,
     bindings,
     drm::{device::Device, kms::UnregisteredKmsDevice},
@@ -827,7 +828,6 @@ pub(super) mod private {
     }
 }
 
-pub(super) use private::AsRawConnectorState as AsRawConnectorStatePrivate;
 
 /// A trait implemented for any type which can be constructed directly from a
 /// [`struct drm_connector_state`] pointer.
@@ -1010,8 +1010,14 @@ pub trait DriverConnectorState: Sized {
     /// The parent [`DriverConnector`].
     type Connector: DriverConnector;
 
+    /// Creates the driver-private part of the initial state of ``connector``.
+    ///
+    /// This is called when KMS sets up the object's first atomic state, so it may fail.
     fn new(connector: &Connector<Self::Connector>) -> impl Init<Self, Error>;
 
+    /// Creates the driver-private part of a state duplicated from `old_state`.
+    ///
+    /// Anything the driver wants to carry from one state to the next has to be copied here.
     fn duplicate(old_state: &ConnectorState<Self>) -> impl Init<Self, Error>;
 }
 
