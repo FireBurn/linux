@@ -13,7 +13,7 @@ use crate::{
     alloc::KBox,
     bindings,
     drm::{device::Device, kms::UnregisteredKmsDevice},
-    error::to_result,
+    error::{from_err_ptr, to_result},
     prelude::*,
     types::{NotThreadSafe, Opaque},
 };
@@ -133,14 +133,14 @@ pub trait DriverConnector: Send + Sync + Sized {
     /// The generated C vtable for this [`DriverConnector`] implementation
     const OPS: &'static DriverConnectorOps = &DriverConnectorOps {
         funcs: bindings::drm_connector_funcs {
-            atomic_create_state: None,
+            atomic_create_state: Some(atomic_create_state_callback::<Self::State>),
             dpms: None,
             atomic_get_property: None,
             atomic_set_property: None,
             early_unregister: None,
             late_register: None,
             set_property: None,
-            reset: Some(connector_reset_callback::<Self::State>),
+            reset: None,
             atomic_print_state: None,
             atomic_destroy_state: Some(atomic_destroy_state_callback::<Self::State>),
             destroy: Some(connector_destroy_callback::<Self>),
@@ -533,12 +533,15 @@ impl<T: DriverConnector> UnregisteredConnector<T> {
 
         // `drm_connector_attach_max_bpc_property()` writes the initial bpc values into the
         // connector state. `KmsDriver::create_objects()` runs before the mode-config-wide reset,
-        // so initialize our state through the driver's Rust reset callback when necessary.
+        // so create our state here when necessary.
         let state = unsafe { (*self.as_raw()).state };
         if state.is_null() {
             // SAFETY: `self` is a newly initialized `Connector<T>` and this unregistered typestate
             // prevents concurrent access. The callback creates the matching `ConnectorState<T>`.
-            unsafe { connector_reset_callback::<T::State>(self.as_raw()) };
+            let state =
+                from_err_ptr(unsafe { atomic_create_state_callback::<T::State>(self.as_raw()) })?;
+            // SAFETY: As above; the connector has no state, so installing one leaks nothing.
+            unsafe { (*self.as_raw()).state = state };
         }
 
         // SAFETY: `self` is initialized and now owns a connector state. The validated bounds fit

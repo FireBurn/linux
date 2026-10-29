@@ -139,7 +139,7 @@ pub trait DriverCrtc: Send + Sync + Sized {
     /// The generated C vtable for this [`DriverCrtc`] implementation.
     const OPS: &'static DriverCrtcOps = &DriverCrtcOps {
         funcs: bindings::drm_crtc_funcs {
-            atomic_create_state: None,
+            atomic_create_state: Some(atomic_create_state_callback::<Self::State>),
             atomic_destroy_state: Some(atomic_destroy_state_callback::<Self::State>),
             atomic_duplicate_state: Some(atomic_duplicate_state_callback::<Self::State>),
             atomic_get_property: None,
@@ -159,7 +159,6 @@ pub trait DriverCrtc: Send + Sync + Sized {
             late_register: None,
             page_flip: Some(bindings::drm_atomic_helper_page_flip),
             page_flip_target: None,
-            reset: Some(crtc_reset_callback::<Self::State>),
             set_config: Some(bindings::drm_atomic_helper_set_config),
             set_crc_source: None,
             set_property: None,
@@ -1304,124 +1303,6 @@ unsafe extern "C" fn atomic_create_state_callback<T: DriverCrtcState>(
         }
         Err(e) => Error::from(e).to_ptr()
     }
-}
-
-unsafe extern "C" fn atomic_check_callback<T: DriverCrtc>(
-    crtc: *mut bindings::drm_crtc,
-    state: *mut bindings::drm_atomic_commit,
-) -> i32 {
-    // SAFETY:
-    // - We're guaranteed `crtc` is of type `Crtc<T>` via type invariants.
-    // - We're guaranteed by DRM that `crtc` is pointing to a valid initialized state.
-    let crtc = unsafe { Crtc::from_raw(crtc) };
-
-    // SAFETY: DRM guarantees `state` points to a valid `drm_atomic_commit`
-    // We use a ManuallyDrop here to avoid AtomicStateComposer dropping an owned reference we never
-    // acquired.
-    let state =
-        unsafe { ManuallyDrop::new(AtomicStateComposer::new(NonNull::new_unchecked(state))) };
-
-    // SAFETY:
-    // - Since we're in the atomic check callback, we're guaranteed by DRM that both the old and
-    //   new crtc state are present in this atomic state
-    // - We just created the state composer above, so other composers cannot be taken out on the
-    //   crtc state yet.
-    let check = unsafe { CrtcAtomicCheck::new(crtc, &state) };
-
-    from_result(|| {
-        T::atomic_check(check)?;
-        Ok(0)
-    })
-}
-
-unsafe extern "C" fn atomic_begin_callback<T: DriverCrtc>(
-    crtc: *mut bindings::drm_crtc,
-    state: *mut bindings::drm_atomic_commit,
-) {
-    // SAFETY:
-    // * We're guaranteed `crtc` is of type `Crtc<T>` via type invariants.
-    // * We're guaranteed by DRM that `crtc` is pointing to a valid initialized state.
-    let crtc = unsafe { Crtc::from_raw(crtc) };
-
-    // SAFETY: DRM guarantees that `state` points to a valid
-    // `drm_atomic_commit`.
-    let state = unsafe { AtomicStateMutator::new(NonNull::new_unchecked(state)) };
-
-    // SAFETY:
-    // - Since we're in the atomic_begin callback, we're guaranteed by DRM that both the old and new
-    //   crtc state are resent in this atomic state.
-    // - We just created the state mutator above, so other mutators cannot be taken out on the crtc
-    //   state yet.
-    let commit = unsafe { CrtcAtomicCommit::new(crtc, &state) };
-
-    T::atomic_begin(commit);
-}
-
-unsafe extern "C" fn atomic_flush_callback<T: DriverCrtc>(
-    crtc: *mut bindings::drm_crtc,
-    state: *mut bindings::drm_atomic_commit,
-) {
-    // SAFETY:
-    // - We're guaranteed `crtc` is of type `Crtc<T>` via type invariants.
-    // - We're guaranteed by DRM that `crtc` is pointing to a valid initialized state.
-    let crtc = unsafe { Crtc::from_raw(crtc) };
-
-    // SAFETY: DRM guarantees that `state` points to a valid
-    // `drm_atomic_commit`.
-    let state = unsafe { AtomicStateMutator::new(NonNull::new_unchecked(state)) };
-
-    // SAFETY:
-    // - Since we're in the atomic_flush callback, we're guaranteed by DRM that both the old and new
-    //   crtc state are resent in this atomic state.
-    // - We just created the state mutator above, so other mutators cannot be taken out on the crtc
-    //   state yet.
-    let commit = unsafe { CrtcAtomicCommit::new(crtc, &state) };
-
-    T::atomic_flush(commit);
-}
-
-unsafe extern "C" fn atomic_enable_callback<T: DriverCrtc>(
-    crtc: *mut bindings::drm_crtc,
-    state: *mut bindings::drm_atomic_commit,
-) {
-    // SAFETY:
-    // - We're guaranteed `crtc` is of type `Crtc<T>` via type invariants.
-    // - We're guaranteed by DRM that `crtc` is pointing to a valid initialized state.
-    let crtc = unsafe { Crtc::from_raw(crtc) };
-
-    // SAFETY: DRM never passes an invalid ptr for `state`
-    let state = unsafe { AtomicStateMutator::new(NonNull::new_unchecked(state)) };
-
-    // SAFETY:
-    // - Since we're in the atomic_enable callback, we're guaranteed by DRM that both the old and
-    //   new crtc state are present in this atomic state.
-    // - We just created the state mutator above, so other mutators cannot be taken out on the crtc
-    //   state yet.
-    let commit = unsafe { CrtcAtomicCommit::new(crtc, &state) };
-
-    T::atomic_enable(commit);
-}
-
-unsafe extern "C" fn atomic_disable_callback<T: DriverCrtc>(
-    crtc: *mut bindings::drm_crtc,
-    state: *mut bindings::drm_atomic_commit,
-) {
-    // SAFETY:
-    // - We're guaranteed `crtc` points to a valid instance of `drm_crtc`
-    // - We're guaranteed that `crtc` is of type `Plane<T>` by `DriverPlane`s type invariants.
-    let crtc = unsafe { Crtc::from_raw(crtc) };
-
-    // SAFETY: We're guaranteed that `state` points to a valid `drm_crtc_state` by DRM
-    let state = unsafe { AtomicStateMutator::new(NonNull::new_unchecked(state)) };
-
-    // SAFETY:
-    // - Since we're in the atomic_disable callback, we're guaranteed by DRM that both the old and
-    //   new crtc state are present in this atomic state.
-    // - We just created the state mutator above, so other mutators cannot be taken out on the crtc
-    //   state yet.
-    let commit = unsafe { CrtcAtomicCommit::new(crtc, &state) };
-
-    T::atomic_disable(commit);
 }
 
 unsafe extern "C" fn atomic_check_callback<T: DriverCrtc>(
