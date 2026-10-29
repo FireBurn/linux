@@ -152,6 +152,7 @@ pub(super) fn run_pending_scanout(
     }
     match result {
         Ok(()) => {
+            data.last_presented.lock()[connector_index] = Some(frame.clone());
             let n = data.scanout_fails[connector_index].swap(0, Relaxed);
             data.scanout_skip[connector_index].store(0, Relaxed);
             if n > 0 {

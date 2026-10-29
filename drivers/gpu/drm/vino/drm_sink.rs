@@ -49,6 +49,7 @@ use kernel::{
 mod activation;
 mod bracket;
 mod cp_session;
+pub(crate) mod debugfs;
 mod dispatch;
 mod driver;
 mod limits;
@@ -1003,6 +1004,10 @@ pub(super) struct VinoDrmData {
     /// a damage delta -- otherwise the un-redrawn strips stay garbage. Cleared for a connector once
     /// its keyframe is sent.
     keyframe_pending: core::sync::atomic::AtomicU32,
+    /// Connectors whose downstream sink userspace has asked to have re-engaged, as a bitmask.
+    ///
+    /// Set from debugfs and consumed by the keepalive loop, which owns the control-plane dialogue.
+    reengage_requested: core::sync::atomic::AtomicU32,
     /// Per-connector generation of the dock's cursor bitmap, bumped by [`Self::owe_keyframe`].
     ///
     /// The cursor plane re-uploads only when its bitmap differs from the last one sent, so it needs
@@ -1089,6 +1094,12 @@ pub(super) struct VinoDrmData {
     /// stream and never rewinds it, so a re-arm continues the count rather than restarting. It is
     /// reset only when new video keys arrive, because a fresh key is a fresh keystream.
     video_seal_seq: [core::sync::atomic::AtomicU32; MAX_CONNECTORS],
+    /// The last frame each connector delivered, kept so debugfs can resend it as a keyframe.
+    #[pin]
+    last_presented: SpinLock<[Option<PendingScanout>; MAX_CONNECTORS]>,
+    /// Every key the session has used, for decrypting a capture; see [`debugfs`].
+    #[pin]
+    key_history: SpinLock<debugfs::KeyHistory>,
 }
 
 impl VinoDrmData {
@@ -1164,6 +1175,7 @@ impl VinoDrmData {
             endpoint_status_logged: core::sync::atomic::AtomicU32::new(0),
             stream_open_pending: core::sync::atomic::AtomicU32::new(0),
             keyframe_pending: core::sync::atomic::AtomicU32::new(0),
+            reengage_requested: core::sync::atomic::AtomicU32::new(0),
             cursor_epoch: core::array::from_fn(|_| core::sync::atomic::AtomicU32::new(0)),
             shadow_rr: core::array::from_fn(|_| core::sync::atomic::AtomicU32::new(0)),
             cursor_geometry <- new_mutex!([None; MAX_CONNECTORS]),
@@ -1231,6 +1243,8 @@ impl VinoDrmData {
             video_seal_seq: core::array::from_fn(
                 |_| core::sync::atomic::AtomicU32::new(0)
             ),
+            last_presented <- new_spinlock!([const { None }; MAX_CONNECTORS]),
+            key_history <- new_spinlock!(debugfs::KeyHistory::new()),
         })
     }
 
@@ -1374,6 +1388,7 @@ impl VinoDrmData {
         *self.pending_kms.lock() = PendingKms::new();
         *self.pending_scanout.lock() = [const { None }; MAX_CONNECTORS];
         *self.settle_repaint.lock() = [const { None }; MAX_CONNECTORS];
+        *self.last_presented.lock() = [const { None }; MAX_CONNECTORS];
         for h in 0..MAX_CONNECTORS {
             self.shadow[h].lock().discard();
         }
@@ -1597,6 +1612,7 @@ impl VinoDrmData {
         keys: [kernel::crypto::Secret<32>; MAX_CONNECTORS],
         opened: u32,
     ) -> Result {
+        self.note_video_keys(&keys);
         let mut expanded: [Option<Arc<crate::cp::VideoKey>>; MAX_CONNECTORS] =
             core::array::from_fn(|_| None);
         for (slot, blob) in expanded.iter_mut().zip(keys.iter()) {

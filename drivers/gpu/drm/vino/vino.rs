@@ -314,6 +314,9 @@ struct VinoDriver;
 /// than a driver-local force-unplug.
 struct VinoBoundData {
     _intf: ARef<usb::Interface>,
+    /// The device's debugfs directory. It holds a device reference, so it is owned here rather
+    /// than by the device, and declared before `registration` so it is removed first.
+    _debugfs: Option<Pin<KBox<drm_sink::debugfs::DebugDir>>>,
     /// The registered DRM card, dropped on unbind.
     ///
     /// `None` only on idle non-control interfaces. On the control interface it owns the DRM
@@ -458,6 +461,7 @@ impl WorkItem for BringUp {
                 vino_dev_debug!(cdev, "plaintext session initialized\n");
                 let mut session = VinoDriver::run_ake(dev)?;
                 vino_dev_debug!(cdev, "HDCP AKE + LC + SKE complete\n");
+                data.note_control_key(&session.ks, &session.riv);
 
                 let mut edid_out: Option<KVec<u8>> = None;
                 let mut edid_connectors: [Option<KVec<u8>>; VinoDriver::CP_SETUP_CONNECTORS] =
@@ -1008,6 +1012,36 @@ impl WorkItem for BringUp {
                         next_presence = Instant::<Monotonic>::now();
                     }
                 }
+                // A re-engage asked for through debugfs. It is the recovery for a connector the dock
+                // has stopped reporting, so it does not wait for the presence watcher's evidence.
+                let requested = data.take_reengage_requests();
+                for h in 0..data.connector_count() {
+                    if requested & (1u32 << h) == 0 {
+                        continue;
+                    }
+                    let socket = h + 1;
+                    dev_info!(cdev, "socket {socket} sink re-engage requested\n");
+                    match data.reengage_connector(dev, h as u8) {
+                        Ok(true) => {
+                            data.set_connected(h);
+                            connector_known[h] = true;
+                            connector_ever_known[h] = true;
+                            connector_debounce[h] = 0;
+                            connector_absent_since[h] = None;
+                            flap[h] = FlapTracker::new();
+                            presence_grace[h] = Instant::<Monotonic>::now() + PRESENCE_GRACE;
+                            hotplug_due = Some(Instant::<Monotonic>::now() + HOTPLUG_COALESCE);
+                            dev_info!(cdev, "socket {socket} monitor connected after re-engage\n");
+                        }
+                        Ok(false) => {
+                            dev_info!(cdev, "socket {socket} re-engage found no monitor\n")
+                        }
+                        Err(e) => {
+                            dev_info!(cdev, "socket {socket} re-engage failed ({e:?})\n")
+                        }
+                    }
+                    next_presence = Instant::<Monotonic>::now() + PRESENCE_PERIOD;
+                }
                 // A topology push brings presence probing forward.  Do not also cancel the
                 // absent-connector re-engage backoff here: Navarro emits an `id=0x44` reply for
                 // every ordinary presence probe, and `drain_cp_pushes` deliberately reports that as
@@ -1389,6 +1423,7 @@ impl usb::Driver for VinoDriver {
             );
             return Ok(VinoBoundData {
                 _intf: intf.into(),
+                _debugfs: None,
                 registration: None,
                 bringup: KBox::pin_init(new_mutex!(None), GFP_KERNEL)?,
                 _fw_upload: fw_upload,
@@ -1506,6 +1541,8 @@ impl usb::Driver for VinoDriver {
             KBox::pin_init(drm::Registration::new_static(parent, unreg, ()), GFP_KERNEL)?;
         let ddev: ARef<drm_sink::VinoDrmDevice> = registration.device().into();
         vino_dev_debug!(cdev, "DRM/KMS device registered\n");
+        // Diagnostics only: a device without its debugfs directory is still a working device.
+        let debugfs = drm_sink::debugfs::create(cdev.name(), ddev.clone(), profile).ok();
 
         // The session preamble, HDCP authentication and control setup use blocking USB transfers.
         // Run them on the device's ordered session queue so probe can return immediately. The work
@@ -1566,6 +1603,7 @@ impl usb::Driver for VinoDriver {
 
         Ok(VinoBoundData {
             _intf: intf_ref,
+            _debugfs: debugfs,
             registration: Some(registration),
             bringup: bringup_slot,
             // The upload interface lives on the DFU interface, not the control one.

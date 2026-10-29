@@ -99,6 +99,15 @@ impl VinoDrmData {
     /// messages before a later mode set can start its pixel clock. The cached EDID is cleared on
     /// removal and must be repopulated here before reporting the connector as present. Returns true
     /// only when a valid EDID was received.
+    /// Ask the keepalive loop to re-engage `connector`'s sink on its next iteration.
+    pub(crate) fn request_reengage(&self, connector: usize) {
+        self.reengage_requested
+            .fetch_or(1u32 << connector, Ordering::Release);
+    }
+    /// Take the pending re-engage requests, clearing them.
+    pub(crate) fn take_reengage_requests(&self) -> u32 {
+        self.reengage_requested.swap(0, Ordering::Acquire)
+    }
     pub(crate) fn reengage_connector(
         &self,
         io: &BoundInterface<'_>,
